@@ -37,6 +37,12 @@ async function schema() {
       parcel_limit_note TEXT,
       route_note TEXT,
       application_history JSONB,
+      driver_approved_seen BOOLEAN DEFAULT FALSE,
+      disabled BOOLEAN NOT NULL DEFAULT FALSE,
+      disabled_reason TEXT,
+      last_lat DOUBLE PRECISION,
+      last_lng DOUBLE PRECISION,
+      last_location_at TIMESTAMPTZ,
       last_login TIMESTAMPTZ,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
@@ -46,6 +52,11 @@ async function schema() {
       driver_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       origin TEXT NOT NULL,
       destination TEXT NOT NULL,
+      origin_lat DOUBLE PRECISION,
+      origin_lng DOUBLE PRECISION,
+      dest_lat DOUBLE PRECISION,
+      dest_lng DOUBLE PRECISION,
+      distance_km DOUBLE PRECISION,
       departure_time TIMESTAMPTZ NOT NULL,
       total_seats INTEGER NOT NULL,
       available_seats INTEGER NOT NULL,
@@ -84,10 +95,50 @@ async function schema() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
+    CREATE TABLE IF NOT EXISTS admin_messages (
+      id SERIAL PRIMARY KEY,
+      admin_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      recipient_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      body TEXT NOT NULL,
+      read_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS reports (
+      id SERIAL PRIMARY KEY,
+      reporter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      target_type TEXT NOT NULL CHECK(target_type IN ('trip','driver','passenger')),
+      target_id INTEGER,
+      trip_id INTEGER REFERENCES trips(id) ON DELETE SET NULL,
+      category TEXT NOT NULL,
+      description TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'Open' CHECK(status IN ('Open','Resolved','Dismissed')),
+      admin_notes TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      resolved_at TIMESTAMPTZ
+    );
+
     CREATE INDEX IF NOT EXISTS idx_trips_departure ON trips(departure_time);
     CREATE INDEX IF NOT EXISTS idx_requests_trip ON requests(trip_id);
     CREATE INDEX IF NOT EXISTS idx_messages_trip ON messages(trip_id);
+    CREATE INDEX IF NOT EXISTS idx_reports_status ON reports(status);
   `);
+
+  // Migrations for existing tables (safe to run repeatedly)
+  const alters = [
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS driver_approved_seen BOOLEAN DEFAULT FALSE`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled BOOLEAN NOT NULL DEFAULT FALSE`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled_reason TEXT`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS last_lat DOUBLE PRECISION`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS last_lng DOUBLE PRECISION`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS last_location_at TIMESTAMPTZ`,
+    `ALTER TABLE trips ADD COLUMN IF NOT EXISTS origin_lat DOUBLE PRECISION`,
+    `ALTER TABLE trips ADD COLUMN IF NOT EXISTS origin_lng DOUBLE PRECISION`,
+    `ALTER TABLE trips ADD COLUMN IF NOT EXISTS dest_lat DOUBLE PRECISION`,
+    `ALTER TABLE trips ADD COLUMN IF NOT EXISTS dest_lng DOUBLE PRECISION`,
+    `ALTER TABLE trips ADD COLUMN IF NOT EXISTS distance_km DOUBLE PRECISION`
+  ];
+  for (const sql of alters) await query(sql);
 }
 
 async function seed() {
@@ -113,19 +164,20 @@ async function seed() {
   const now = Date.now();
   const iso = (ms) => new Date(ms).toISOString();
 
-  const insertTrip = async (driver_id, origin, destination, departure, total, avail, parcels, parcel_note, zar, notes, status, flagged, flag_reason) => {
+  // Pre-seeded dummy coords (Stellenbosch area) for demo trips
+  const insertTrip = async (driver_id, origin, destination, departure, total, avail, parcels, parcel_note, zar, notes, status, flagged, flag_reason, oLat, oLng, dLat, dLng, dist) => {
     const r = await query(
-      `INSERT INTO trips (driver_id,origin,destination,departure_time,total_seats,available_seats,accepts_parcels,max_parcel_note,contribution_zar,notes,status,flagged,flag_reason)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
-      [driver_id, origin, destination, departure, total, avail, parcels, parcel_note, zar, notes, status, flagged, flag_reason]
+      `INSERT INTO trips (driver_id,origin,destination,departure_time,total_seats,available_seats,accepts_parcels,max_parcel_note,contribution_zar,notes,status,flagged,flag_reason,origin_lat,origin_lng,dest_lat,dest_lng,distance_km)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id`,
+      [driver_id, origin, destination, departure, total, avail, parcels, parcel_note, zar, notes, status, flagged, flag_reason, oLat, oLng, dLat, dLng, dist]
     );
     return r.rows[0].id;
   };
 
-  const t1 = await insertTrip(driverId, 'Kayamandi Taxi Rank', 'Stellenbosch Campus', iso(now + 3 * 3600 * 1000), 4, 3, true, 'Small parcel — fits in boot (up to 5kg)', 40, 'Leaving from the rank, look for white Toyota Avanza.', 'Open', false, null);
-  const t2 = await insertTrip(driverId, 'Stellenbosch Campus', 'Somerset West Mall', iso(now + 26 * 3600 * 1000), 3, 3, false, null, 55, 'Return trip around 6pm same day.', 'Open', false, null);
-  await insertTrip(driverId, 'Kayamandi', 'Paarl', iso(now + 48 * 3600 * 1000), 2, 2, false, null, 80, 'Early morning trip.', 'Departed', false, null);
-  await insertTrip(driverId, 'FakeTown', 'Nowhere', iso(now + 10 * 3600 * 1000), 3, 3, false, null, 20, 'Suspicious ad — flagged for review.', 'Open', true, 'Reported: vague route and contact info.');
+  const t1 = await insertTrip(driverId, 'Kayamandi Taxi Rank', 'Stellenbosch Campus', iso(now + 3 * 3600 * 1000), 4, 3, true, 'Small parcel — fits in boot (up to 5kg)', 40, 'Leaving from the rank, look for white Toyota Avanza.', 'Open', false, null, -33.9314, 18.8612, -33.9321, 18.8654, 2.4);
+  const t2 = await insertTrip(driverId, 'Stellenbosch Campus', 'Somerset West Mall', iso(now + 26 * 3600 * 1000), 3, 3, false, null, 55, 'Return trip around 6pm same day.', 'Open', false, null, -33.9321, 18.8654, -34.0755, 18.8435, 16.8);
+  await insertTrip(driverId, 'Kayamandi', 'Paarl', iso(now + 48 * 3600 * 1000), 2, 2, false, null, 80, 'Early morning trip.', 'Departed', false, null, -33.9314, 18.8612, -33.7346, 18.9615, 24.5);
+  await insertTrip(driverId, 'FakeTown', 'Nowhere', iso(now + 10 * 3600 * 1000), 3, 3, false, null, 20, 'Suspicious ad — flagged for review.', 'Open', true, 'Reported: vague route and contact info.', null, null, null, null, null);
 
   await query(
     `INSERT INTO requests (trip_id,passenger_id,type,seats,offered_zar,status,driver_notes)
@@ -143,6 +195,14 @@ async function seed() {
     [t1, driverId, 'Hi Thabo, I will be at the taxi rank 10 mins early. White Avanza.']);
   await query(`INSERT INTO messages (trip_id,sender_id,body) VALUES ($1,$2,$3)`,
     [t1, passengerId, 'Thanks Lerato! I will be waiting by the rank entrance.']);
+
+  // Seed a welcome admin message + a sample report
+  const adminId = (await query("SELECT id FROM users WHERE email='admin@kasilink.test'")).rows[0].id;
+  await query(`INSERT INTO admin_messages (admin_id, recipient_id, body) VALUES ($1,$2,$3)`,
+    [adminId, driverId, 'Welcome to KasiLink! Remember to keep your vehicle info up to date and share live location while on a trip.']);
+  await query(`INSERT INTO reports (reporter_id, target_type, target_id, trip_id, category, description)
+               VALUES ($1,'trip',NULL,$2,'Suspicious listing','Vague route, no vehicle details — looks fake.')`,
+    [passengerId, (await query("SELECT id FROM trips WHERE flagged = TRUE LIMIT 1")).rows[0]?.id || t1]);
 }
 
 async function init() {

@@ -25,6 +25,8 @@ app.use('/api/trips', require('./routes/trips'));
 app.use('/api/requests', require('./routes/requests'));
 app.use('/api/chat', require('./routes/chat'));
 app.use('/api/admin', require('./routes/admin'));
+app.use('/api/reports', require('./routes/reports'));
+app.use('/api/driver', require('./routes/driver'));
 
 app.use(express.static(path.join(__dirname, '..', 'public')));
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'index.html')));

@@ -280,3 +280,52 @@ label { display: block; font-size: .85rem; color: var(--text-main); margin-botto
   .toast { max-width: 100%; }
   h1 { font-size: 1.7rem; }
 }
+
+/* ---------- Map embed ---------- */
+.map-embed {
+  width: 100%; height: 180px; border: 1px solid var(--border);
+  border-radius: var(--radius-md); margin-top: 12px; overflow: hidden;
+}
+.map-link {
+  display: inline-block; margin-top: 8px; font-size: 0.85rem;
+  color: var(--primary-hover); font-weight: 600; text-decoration: none;
+}
+.map-link:hover { text-decoration: underline; }
+
+/* ---------- Approval notice ---------- */
+.approval-banner {
+  background: linear-gradient(135deg, #dcfce7, #bbf7d0);
+  border: 2px solid #22c55e;
+  color: #14532d;
+  padding: 20px;
+  border-radius: var(--radius-lg);
+  margin-bottom: 20px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  box-shadow: var(--shadow-md);
+}
+.approval-banner h3 { margin: 0 0 6px 0; color: #14532d; }
+
+/* ---------- Inbox ---------- */
+.inbox-item {
+  background: #f8fafc; border: 1px solid var(--border);
+  border-radius: var(--radius-md); padding: 14px; margin-bottom: 10px;
+}
+.inbox-item.unread { background: #eff6ff; border-left: 4px solid #3b82f6; }
+.inbox-item .meta { font-size: 0.8rem; color: var(--muted); margin-bottom: 6px; }
+
+/* ---------- Tracking ---------- */
+.tracking-row {
+  display: flex; justify-content: space-between; align-items: center;
+  gap: 16px; flex-wrap: wrap; padding: 14px;
+  border: 1px solid var(--border); border-radius: var(--radius-md); margin-bottom: 10px; background: #fff;
+}
+.tracking-meta { font-size: 0.85rem; color: var(--muted); }
+
+/* ---------- Report cards ---------- */
+.report-card { border-left: 4px solid var(--danger); }
+.report-card.resolved { border-left-color: #16a34a; opacity: 0.85; }
+.report-card.dismissed { border-left-color: #94a3b8; opacity: 0.75; }

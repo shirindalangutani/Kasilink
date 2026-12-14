@@ -1,4 +1,4 @@
-/* KasiLink SPA — Postgres + Sign Up + Live Bookings */
+/* KasiLink SPA — Postgres + Sign Up + Live Bookings + Admin Control + Tracking + Reports + Maps */
 const API = {
   token: localStorage.getItem('kasilink_token') || null,
   user: JSON.parse(localStorage.getItem('kasilink_user') || 'null'),
@@ -44,6 +44,14 @@ function statusPill(s) {
   return `<span class="pill ${s.replace(/\s/g, '')}">${s}</span>`;
 }
 
+// OpenStreetMap embed URL (free, no API key)
+function osmEmbed(lat, lng, zoom = 14, markerLat, markerLng) {
+  const bboxDelta = 0.02;
+  const bbox = `${lat - bboxDelta},${lng - bboxDelta},${lat + bboxDelta},${lng + bboxDelta}`;
+  const marker = markerLat != null ? `&marker=${markerLat},${markerLng}` : '';
+  return `https://www.openstreetmap.org/export/embed.html?bbox=${bbox}&layer=mapnik${marker}`;
+}
+
 const DEMO = {
   passenger: { email: 'passenger@kasilink.test', password: 'KasiPass123!' },
   driver:    { email: 'driver@kasilink.test',    password: 'KasiDrive123!' },
@@ -62,6 +70,14 @@ function renderHeader() {
   } else {
     box.innerHTML = '';
   }
+}
+
+async function refreshSessionIfPossible() {
+  if (!API.token) return;
+  try {
+    const { user } = await API.req('/api/auth/me');
+    API.setSession(API.token, user);
+  } catch { /* ignore */ }
 }
 
 function render() {
@@ -146,6 +162,7 @@ function viewLogin() {
   }
   tabLogin.onclick = () => { mode = 'login'; renderAuthFields(); };
   tabRegister.onclick = () => { mode = 'register'; renderAuthFields(); };
+
   const creds = c.querySelector('#creds');
   Object.entries(DEMO).forEach(([role, { email, password }]) => {
     const row = el(`
@@ -166,6 +183,49 @@ function viewLogin() {
   });
   renderAuthFields();
   return c;
+}
+
+// ---------- REPORT MODAL (shared by passenger + driver) ----------
+function openReportModal({ target_type, target_id, trip_id, title }) {
+  const m = el(`
+    <div class="modal-backdrop">
+      <div class="modal">
+        <h2>Report a concern</h2>
+        <p class="muted" style="margin-top:-12px; margin-bottom:20px;">${title}</p>
+        <label>Category</label>
+        <select id="rp-cat">
+          <option>Unsafe driving</option>
+          <option>No-show or late</option>
+          <option>Rude behaviour</option>
+          <option>Wrong vehicle or plate</option>
+          <option>Overcharged contribution</option>
+          <option>Parcel damaged or lost</option>
+          <option>Suspicious or fake listing</option>
+          <option>Other</option>
+        </select>
+        <label>What happened?</label>
+        <textarea id="rp-desc" placeholder="Describe the issue briefly..."></textarea>
+        <div class="row mt" style="margin-top:20px;">
+          <button class="btn secondary" id="cancel">Cancel</button>
+          <button class="btn danger" id="submit">Submit Report</button>
+        </div>
+      </div>
+    </div>`);
+  m.querySelector('#cancel').onclick = () => m.remove();
+  m.querySelector('#submit').onclick = async () => {
+    const category = m.querySelector('#rp-cat').value;
+    const description = m.querySelector('#rp-desc').value.trim();
+    if (!description || description.length < 5) return toast('Please give a brief description', 'error');
+    try {
+      await API.req('/api/reports', {
+        method: 'POST',
+        body: JSON.stringify({ target_type, target_id, trip_id, category, description })
+      });
+      toast('Report submitted — admin will review it', 'success');
+      m.remove();
+    } catch (e) { toast(e.message, 'error'); }
+  };
+  document.body.appendChild(m);
 }
 
 // ---------- PASSENGER ----------
@@ -208,12 +268,16 @@ function viewPassenger() {
         </div>
         <button class="btn" id="apply-btn">Apply Now</button>
       </div>`;
-    banner.querySelector('#apply-btn').onclick = () => openApplyModal(() => render());
+    banner.querySelector('#apply-btn').onclick = () => openApplyModal(() => {
+      API.req('/api/auth/me').then(({ user }) => { API.setSession(API.token, user); render(); }).catch(() => render());
+    });
   } else if (API.user.driver_status === 'Pending Review') {
     banner.innerHTML = `<div class="card" style="background:#fef3c7; border-color:#f59e0b; color:#92400e; margin-bottom:20px;"><strong>Application Pending:</strong> Your driver application is under review by the admin team.</div>`;
   } else if (API.user.driver_status === 'Rejected') {
     banner.innerHTML = `<div class="card" style="background:var(--danger-light); border-color:var(--danger); color:#991b1b; margin-bottom:20px;"><strong>Application Rejected:</strong> Check your details and re-apply below. <button class="btn small" id="reapply-btn" style="margin-left:10px;">Re-apply</button></div>`;
-    banner.querySelector('#reapply-btn').onclick = () => openApplyModal(() => render());
+    banner.querySelector('#reapply-btn').onclick = () => openApplyModal(() => {
+      API.req('/api/auth/me').then(({ user }) => { API.setSession(API.token, user); render(); }).catch(() => render());
+    });
   }
 
   async function loadTrips() {
@@ -243,23 +307,41 @@ function viewPassenger() {
 
   function renderTripCard(t) {
     const canBook = ['Open', 'Leaving Soon'].includes(t.status);
+    const hasMap = t.origin_lat && t.dest_lat;
+    const mapHtml = hasMap
+      ? `<div class="map-embed"><iframe width="100%" height="100%" frameborder="0" style="border:0"
+           src="${osmEmbed(t.origin_lat, t.origin_lng, 13)}"></iframe></div>
+         <a class="map-link" target="_blank" rel="noopener"
+            href="https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(t.origin)}&destination=${encodeURIComponent(t.destination)}">
+            🗺️ Open route in Google Maps
+         </a>`
+      : '';
     const card = el(`
       <div class="card trip-card">
         <h3><span>${t.origin} <span style="color:var(--border);font-weight:400">→</span> ${t.destination}</span> ${statusPill(t.status)}</h3>
         <div class="meta">📅 <strong>${fmtTime(t.departure_time)}</strong></div>
+        ${t.distance_km ? `<div class="meta">📏 Approx. distance: <strong>${t.distance_km} km</strong></div>` : ''}
         <div class="meta">👤 Driver: <strong>${t.driver_name}</strong> ${t.driver_verified ? '<span class="pill Verified" style="margin-left:4px;">Verified</span>' : '<span class="pill Unverified" style="margin-left:4px;">Pending</span>'}</div>
         ${t.vehicle_type ? `<div class="meta">🚗 Vehicle: <strong>${t.vehicle_colour} ${t.vehicle_type}</strong> (${t.license_plate})</div>` : ''}
         <div class="meta">💺 Seats: <strong>${t.available_seats}</strong> / ${t.total_seats} open</div>
         <div class="meta">💰 Contribution: <strong>R${t.contribution_zar}</strong></div>
         <div class="meta">${t.accepts_parcels ? `📦 Parcels OK <span class="muted">(${t.max_parcel_note || 'Small items'})</span>` : '🚫 No parcels'}</div>
         ${t.notes ? `<div class="meta" style="margin-top:16px; padding-top:16px; border-top:1px dashed var(--border); color:var(--text-muted); font-style:italic;">"${t.notes}"</div>` : ''}
+        ${mapHtml}
         <div class="row mt" style="margin-top:20px;">
           <button class="btn small" data-act="seat" ${t.available_seats < 1 || !canBook ? 'disabled' : ''}>Reserve seat</button>
           <button class="btn small accent" data-act="parcel" ${!t.accepts_parcels || !canBook ? 'disabled' : ''}>Send parcel</button>
         </div>
+        <div class="row" style="margin-top:8px;">
+          <button class="btn small secondary" data-report>🚩 Report trip</button>
+        </div>
       </div>`);
     card.querySelector('[data-act=seat]').onclick = () => openSeatModal(t, () => { loadTrips(); loadMine(); });
     card.querySelector('[data-act=parcel]').onclick = () => openParcelModal(t, () => { loadTrips(); loadMine(); });
+    card.querySelector('[data-report]').onclick = () => openReportModal({
+      target_type: 'trip', trip_id: t.id,
+      title: `Report this trip: ${t.origin} → ${t.destination}`
+    });
     return card;
   }
 
@@ -269,6 +351,7 @@ function viewPassenger() {
       my.innerHTML = '';
       if (!requests.length) { my.appendChild(el('<div class="card muted" style="text-align:center; padding:40px;">You have no bookings yet.</div>')); return; }
       requests.forEach(r => {
+        const approved = r.status === 'Approved';
         const card = el(`
           <div class="card spaced">
             <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px;">
@@ -277,13 +360,20 @@ function viewPassenger() {
             <div class="muted">${r.type === 'seat' ? `💺 Seat request × ${r.seats}` : `📦 Parcel: ${r.item_description}`} · Driver: ${r.driver_name}</div>
             <div class="muted">📅 Departure: ${fmtTime(r.departure_time)} · Trip status: ${statusPill(r.trip_status)}</div>
             ${r.driver_notes ? `<div class="muted" style="margin-top:8px; background:#f8fafc; padding:8px; border-radius:6px;">Driver Note: ${r.driver_notes}</div>` : ''}
-            ${['Pending','Approved'].includes(r.status) ? `<div class="contact-box">📞 Driver contact (test): <strong>${r.driver_phone || '000-000-0003'}</strong></div>` : ''}
+            ${approved ? `<div class="contact-box">📞 Driver contact (test): <strong>${r.driver_phone || '000-000-0003'}</strong></div>` : ''}
             <div class="row mt">
-              <button class="btn small secondary" data-chat>💬 Chat with driver</button>
+              ${approved ? `<button class="btn small secondary" data-chat>💬 Chat with driver</button>` : ''}
               ${['Pending','Approved'].includes(r.status) ? `<button class="btn small danger" data-cancel style="flex:none; width:auto;">Cancel Request</button>` : ''}
+              <button class="btn small secondary" data-report>🚩 Report</button>
             </div>
           </div>`);
-        card.querySelector('[data-chat]').onclick = () => openChatModal(r.trip_id, `${r.origin} → ${r.destination}`, r.driver_name);
+        const chatBtn = card.querySelector('[data-chat]');
+        if (chatBtn) chatBtn.onclick = () => openChatModal(r.trip_id, `${r.origin} → ${r.destination}`, r.driver_name);
+        const reportBtn = card.querySelector('[data-report]');
+        if (reportBtn) reportBtn.onclick = () => openReportModal({
+          target_type: 'driver', target_id: r.driver_id, trip_id: r.trip_id,
+          title: `Report driver ${r.driver_name} on trip ${r.origin} → ${r.destination}`
+        });
         const btn = card.querySelector('[data-cancel]');
         if (btn) btn.onclick = async () => {
           if (!confirm('Are you sure you want to cancel this request?')) return;
@@ -482,27 +572,85 @@ function openChatModal(tripId, routeTitle, otherName) {
 
 // ---------- DRIVER ----------
 function viewDriver() {
-  if (API.user.driver_status !== 'Approved') {
-    return el(`
-      <div>
-        <h1>Driver Dashboard</h1>
-        <div class="card" style="text-align:center; padding:40px;">
-          <h2 style="color:var(--danger);">Account Not Approved</h2>
-          <p class="muted">Your driver status is currently: <strong>${API.user.driver_status}</strong>.</p>
-          <p class="muted">You cannot post trips or manage requests until an admin approves your account.</p>
-        </div>
-      </div>`);
-  }
-
   const wrap = el(`<div>
+    <div id="approval-notice"></div>
+    <div id="inbox-panel"></div>
+    <div id="location-banner"></div>
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:24px; flex-wrap:wrap; gap:16px;">
       <h1 style="margin:0;">My trips</h1>
-      <button class="btn" id="new-trip">+ Post New Trip</button>
+      <button class="btn" id="new-trip" ${API.user.driver_status !== 'Approved' ? 'disabled' : ''}>+ Post New Trip</button>
     </div>
     <div id="trips"><div class="card loading-box"><div class="spinner"></div><p class="muted">Loading your trips...</p></div></div>
   </div>`);
 
   wrap.querySelector('#new-trip').onclick = () => openTripModal(null, loadMine);
+
+  // Show approval notice + inbox
+  async function loadInbox() {
+    try {
+      const data = await API.req('/api/driver/inbox');
+      const noticeBox = wrap.querySelector('#approval-notice');
+      if (data.show_approved_notice) {
+        noticeBox.innerHTML = `
+          <div class="approval-banner">
+            <div>
+              <h3>🎉 You're an approved KasiLink driver!</h3>
+              <p style="margin:0;">The community admin has approved your account. You can now post trips and manage requests.</p>
+            </div>
+            <button class="btn small" id="dismiss-approval">Got it</button>
+          </div>`;
+        noticeBox.querySelector('#dismiss-approval').onclick = async () => {
+          await API.req('/api/driver/approval-notice/seen', { method: 'PATCH' });
+          noticeBox.innerHTML = '';
+        };
+      } else {
+        noticeBox.innerHTML = '';
+      }
+
+      const inbox = wrap.querySelector('#inbox-panel');
+      if (data.messages.length) {
+        const items = data.messages.map(m => `
+          <div class="inbox-item ${m.read_at ? '' : 'unread'}">
+            <div class="meta">👤 ${m.admin_name} (Admin) · ${fmtTime(m.created_at)}</div>
+            <div>${m.body}</div>
+          </div>`).join('');
+        inbox.innerHTML = `
+          <div class="card" style="margin-bottom:20px;">
+            <h2 style="margin:0 0 12px 0; font-size:1.1rem;">📬 Admin Messages ${data.unread ? `<span class="pill Unverified">${data.unread} new</span>` : ''}</h2>
+            ${items}
+          </div>`;
+      } else {
+        inbox.innerHTML = '';
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  // Live location sharing controls
+  function setupLocationSharing() {
+    const banner = wrap.querySelector('#location-banner');
+    banner.innerHTML = `
+      <div class="card" style="margin-bottom:20px; background:#f8fafc;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+          <div>
+            <strong>📍 Share live location</strong>
+            <p class="muted" style="margin:4px 0 0 0; font-size:0.88rem;">Optional. Helps admin and approved passengers track you while on a trip.</p>
+          </div>
+          <button class="btn small" id="share-loc">Share my location</button>
+        </div>
+      </div>`;
+    banner.querySelector('#share-loc').onclick = () => {
+      if (!navigator.geolocation) return toast('Geolocation not supported on this device', 'error');
+      navigator.geolocation.getCurrentPosition(async (pos) => {
+        try {
+          await API.req('/api/driver/location', {
+            method: 'POST',
+            body: JSON.stringify({ lat: pos.coords.latitude, lng: pos.coords.longitude })
+          });
+          toast('Location shared with admin & approved passengers', 'success');
+        } catch (e) { toast(e.message, 'error'); }
+      }, () => toast('Location permission denied', 'error'));
+    };
+  }
 
   async function loadMine() {
     const box = wrap.querySelector('#trips');
@@ -510,12 +658,16 @@ function viewDriver() {
     try {
       const { trips } = await API.req('/api/trips/mine');
       box.innerHTML = '';
-      if (!trips.length) { box.appendChild(el('<div class="card muted" style="text-align:center; padding:60px;">You have not posted any trips yet. Click "+ Post New Trip" to get started.</div>')); return; }
+      if (!trips.length) {
+        box.appendChild(el('<div class="card muted" style="text-align:center; padding:60px;">You have not posted any trips yet. Click "+ Post New Trip" to get started.</div>'));
+        return;
+      }
       for (const t of trips) {
         const card = el(`
           <div class="card trip-card">
             <h3><span>${t.origin} <span style="color:var(--border);font-weight:400">→</span> ${t.destination}</span> ${statusPill(t.status)}</h3>
             <div class="meta">📅 ${fmtTime(t.departure_time)} · 💺 Seats ${t.available_seats}/${t.total_seats} · 💰 R${t.contribution_zar}</div>
+            ${t.distance_km ? `<div class="meta">📏 Approx. ${t.distance_km} km</div>` : ''}
             <div class="meta">${t.accepts_parcels ? '📦 Accepts parcels' + (t.max_parcel_note ? ` — ${t.max_parcel_note}` : '') : '🚫 No parcels'}</div>
             <div class="row mt" style="margin-top:20px; background:#f8fafc; padding:16px; border-radius:var(--radius-md); border:1px solid var(--border);">
               <select data-status style="margin:0; flex:1; background:#fff;">
@@ -590,7 +742,25 @@ function viewDriver() {
       done();
     } catch (e) { toast(e.message, 'error'); }
   }
+
+  setupLocationSharing();
+  loadInbox();
   loadMine();
+
+  // If not approved, show a blocking message instead of trips UI
+  if (API.user.driver_status !== 'Approved') {
+    return el(`
+      <div>
+        <div id="approval-notice"></div>
+        <h1>Driver Dashboard</h1>
+        <div class="card" style="text-align:center; padding:40px;">
+          <h2 style="color:var(--danger);">Account Not Approved</h2>
+          <p class="muted">Your driver status is currently: <strong>${API.user.driver_status}</strong>.</p>
+          <p class="muted">You cannot post trips or manage requests until an admin approves your account.</p>
+        </div>
+      </div>`);
+  }
+
   return wrap;
 }
 
@@ -657,6 +827,10 @@ function viewAdmin() {
     <div class="stat-grid" id="stats"><div class="card loading-box" style="grid-column:1/-1"><div class="spinner"></div></div></div>
     <h2>Driver Applications</h2>
     <div id="pending-drivers" class="grid"></div>
+    <h2>Reports & Complaints</h2>
+    <div id="reports"></div>
+    <h2>Live driver tracking</h2>
+    <div id="tracking"></div>
     <h2>All Members</h2>
     <div id="users"></div>
     <h2>Flagged trips</h2>
@@ -673,10 +847,91 @@ function viewAdmin() {
         <div class="stat"><div class="num">${s.flagged}</div><div class="muted">Flagged items</div></div>
         <div class="stat"><div class="num" style="color:var(--accent);">${s.pendingDrivers}</div><div class="muted">Pending Drivers</div></div>
         <div class="stat"><div class="num">${s.approvedDrivers}</div><div class="muted">Approved Drivers</div></div>
+        <div class="stat"><div class="num" style="color:var(--danger);">${s.disabledDrivers}</div><div class="muted">Disabled accounts</div></div>
         <div class="stat"><div class="num">${s.totalRequests}</div><div class="muted">Total Requests</div></div>
         <div class="stat"><div class="num">${s.totalParcels}</div><div class="muted">Parcels Sent</div></div>
-        <div class="stat"><div class="num">${s.seatsBooked}</div><div class="muted">Seats Booked</div></div>`;
+        <div class="stat"><div class="num">${s.seatsBooked}</div><div class="muted">Seats Booked</div></div>
+        <div class="stat"><div class="num" style="color:var(--danger);">${s.openReports}</div><div class="muted">Open reports</div></div>`;
     } catch (e) { toast(e.message, 'error'); }
+  }
+
+  async function loadReports() {
+    const box = wrap.querySelector('#reports');
+    try {
+      const { reports } = await API.req('/api/admin/reports');
+      box.innerHTML = '';
+      if (!reports.length) { box.appendChild(el('<div class="card muted" style="text-align:center; padding:30px;">No reports yet.</div>')); return; }
+      reports.forEach(r => {
+        const card = el(`
+          <div class="card report-card ${r.status.toLowerCase()}" style="margin-bottom:12px;">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap;">
+              <div>
+                <strong>${r.category}</strong>
+                <div class="muted" style="font-size:0.85rem;">
+                  Reported by ${r.reporter_name} (${r.reporter_role})
+                  ${r.trip_origin ? ` · Trip: ${r.trip_origin} → ${r.trip_destination}` : ''}
+                </div>
+              </div>
+              ${statusPill(r.status)}
+            </div>
+            <div class="muted" style="margin-top:8px;">${r.description}</div>
+            ${r.admin_notes ? `<div class="muted" style="margin-top:8px; background:#f8fafc; padding:10px; border-radius:6px;"><strong>Admin notes:</strong> ${r.admin_notes}</div>` : ''}
+            <div class="row mt" style="margin-top:12px;">
+              ${r.status === 'Open' ? `
+                <button class="btn small" data-resolve>Mark Resolved</button>
+                <button class="btn small secondary" data-dismiss>Dismiss</button>
+              ` : ''}
+            </div>
+          </div>`);
+        const resolveBtn = card.querySelector('[data-resolve]');
+        const dismissBtn = card.querySelector('[data-dismiss]');
+        if (resolveBtn) resolveBtn.onclick = async () => {
+          const notes = prompt('Optional admin notes:') || '';
+          await API.req(`/api/admin/reports/${r.id}`, { method: 'PATCH', body: JSON.stringify({ status: 'Resolved', admin_notes: notes }) });
+          toast('Report resolved', 'success'); loadReports(); loadStats();
+        };
+        if (dismissBtn) dismissBtn.onclick = async () => {
+          await API.req(`/api/admin/reports/${r.id}`, { method: 'PATCH', body: JSON.stringify({ status: 'Dismissed' }) });
+          toast('Report dismissed', 'success'); loadReports(); loadStats();
+        };
+        box.appendChild(card);
+      });
+    } catch (e) { box.innerHTML = `<div class="muted">${e.message}</div>`; }
+  }
+
+  async function loadTracking() {
+    const box = wrap.querySelector('#tracking');
+    try {
+      const { drivers } = await API.req('/api/admin/tracking');
+      box.innerHTML = '';
+      if (!drivers.length) { box.appendChild(el('<div class="card muted" style="text-align:center; padding:30px;">No active drivers.</div>')); return; }
+      drivers.forEach(d => {
+        const hasLoc = d.last_lat != null;
+        const mapHtml = hasLoc
+          ? `<div class="map-embed" style="height:140px; margin-top:8px;">
+               <iframe width="100%" height="100%" frameborder="0" style="border:0"
+                 src="${osmEmbed(d.last_lat, d.last_lng, 13, d.last_lat, d.last_lng)}"></iframe>
+             </div>`
+          : '';
+        const card = el(`
+          <div class="card tracking-row">
+            <div>
+              <div style="font-weight:700;">${d.name} ${d.trip_id ? `<span class="pill LeavingSoon">On trip</span>` : ''}</div>
+              <div class="tracking-meta">📞 ${d.contact_phone || '—'}</div>
+              ${d.trip_id ? `<div class="tracking-meta">🚐 ${d.origin} → ${d.destination} · ${d.trip_status}</div>` : ''}
+              ${hasLoc ? `<div class="tracking-meta">📍 Last seen: ${fmtTime(d.last_location_at)}</div>` : `<div class="tracking-meta">📍 No live location shared yet</div>`}
+              ${mapHtml}
+            </div>
+            <div style="display:flex; flex-direction:column; gap:8px;">
+              <button class="btn small secondary" data-msg>📨 Message driver</button>
+              <button class="btn small danger" data-disable>🚫 Disable account</button>
+            </div>
+          </div>`);
+        card.querySelector('[data-msg]').onclick = () => openAdminMessageModal(d.id, d.name);
+        card.querySelector('[data-disable]').onclick = () => disableUser(d.id, d.name, () => { loadTracking(); loadUsers(); loadStats(); });
+        box.appendChild(card);
+      });
+    } catch (e) { box.innerHTML = `<div class="muted">${e.message}</div>`; }
   }
 
   async function loadUsers() {
@@ -716,28 +971,86 @@ function viewAdmin() {
           pendingBox.appendChild(card);
         });
       }
+
       users.forEach(u => {
         const card = el(`
-          <div class="card spaced" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:16px;">
+          <div class="card spaced" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:16px; ${u.disabled ? 'opacity:0.7; border-left:4px solid var(--danger);' : ''}">
             <div>
-              <div style="font-weight:700; font-size:1.1rem; margin-bottom:6px; display:flex; align-items:center; gap:8px;">
+              <div style="font-weight:700; font-size:1.1rem; margin-bottom:6px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                 ${u.name}
                 ${u.verified ? '<span class="pill Verified">Verified</span>' : '<span class="pill Unverified">Pending Verification</span>'}
                 ${u.driver_status !== 'None' && u.driver_status !== 'Approved' ? `<span class="pill ${u.driver_status.replace(/\s/g, '')}">${u.driver_status}</span>` : ''}
+                ${u.disabled ? `<span class="pill Flag">DISABLED</span>` : ''}
               </div>
               <div class="muted" style="font-size:0.9rem;">${u.email} · <span style="text-transform:capitalize;">${u.role}</span></div>
+              ${u.disabled && u.disabled_reason ? `<div class="muted" style="font-size:0.85rem; color:var(--danger);">Reason: ${u.disabled_reason}</div>` : ''}
             </div>
-            <button class="btn small secondary" style="flex: none; width: auto; min-width: 100px;">Toggle Verify</button>
+            <div class="row" style="flex:none;">
+              <button class="btn small secondary" data-verify>Toggle Verify</button>
+              ${u.role === 'driver' || u.driver_status === 'Approved' ? `<button class="btn small secondary" data-msg>📨 Message</button>` : ''}
+              <button class="btn small ${u.disabled ? '' : 'danger'}" data-disable>${u.disabled ? 'Re-enable' : 'Disable'}</button>
+            </div>
           </div>`);
-        card.querySelector('button').onclick = async () => {
+        card.querySelector('[data-verify]').onclick = async () => {
           try {
             await API.req(`/api/admin/users/${u.id}/verify`, { method: 'PATCH', body: JSON.stringify({ verified: !u.verified }) });
             toast('Verification updated', 'success'); loadUsers();
           } catch (e) { toast(e.message, 'error'); }
         };
+        const msgBtn = card.querySelector('[data-msg]');
+        if (msgBtn) msgBtn.onclick = () => openAdminMessageModal(u.id, u.name);
+        card.querySelector('[data-disable]').onclick = () => {
+          if (u.disabled) {
+            disableUser(u.id, u.name, () => { loadUsers(); loadStats(); }, false);
+          } else {
+            disableUser(u.id, u.name, () => { loadUsers(); loadStats(); }, true);
+          }
+        };
         box.appendChild(card);
       });
     } catch (e) { toast(e.message, 'error'); }
+  }
+
+  async function disableUser(id, name, cb, askReason = true) {
+    let reason = null;
+    if (askReason) {
+      reason = prompt(`Reason for disabling ${name}?`, 'Suspended by admin');
+      if (reason === null) return;
+    }
+    try {
+      await API.req(`/api/admin/users/${id}/disable`, {
+        method: 'PATCH',
+        body: JSON.stringify({ disabled: askReason, reason })
+      });
+      toast(askReason ? 'Account disabled' : 'Account re-enabled', 'success');
+      cb();
+    } catch (e) { toast(e.message, 'error'); }
+  }
+
+  function openAdminMessageModal(userId, userName) {
+    const m = el(`
+      <div class="modal-backdrop">
+        <div class="modal">
+          <h2>Message ${userName}</h2>
+          <label>Message</label>
+          <textarea id="msg-body" placeholder="Write your message..."></textarea>
+          <div class="row mt" style="margin-top:20px;">
+            <button class="btn secondary" id="cancel">Cancel</button>
+            <button class="btn" id="send">Send</button>
+          </div>
+        </div>
+      </div>`);
+    m.querySelector('#cancel').onclick = () => m.remove();
+    m.querySelector('#send').onclick = async () => {
+      const body = m.querySelector('#msg-body').value.trim();
+      if (!body) return toast('Message cannot be empty', 'error');
+      try {
+        await API.req('/api/admin/messages', { method: 'POST', body: JSON.stringify({ recipient_id: userId, body }) });
+        toast('Message sent', 'success');
+        m.remove();
+      } catch (e) { toast(e.message, 'error'); }
+    };
+    document.body.appendChild(m);
   }
 
   async function reviewDriver(id, status, cb1, cb2, reason) {
@@ -784,8 +1097,10 @@ function viewAdmin() {
       });
     } catch (e) { toast(e.message, 'error'); }
   }
-  loadStats(); loadUsers(); loadFlagged();
+
+  loadStats(); loadReports(); loadTracking(); loadUsers(); loadFlagged();
   return wrap;
 }
 
-render();
+// Boot: refresh session (role/status) then render
+refreshSessionIfPossible().then(render).catch(render);

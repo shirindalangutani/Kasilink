@@ -23,6 +23,11 @@ router.post('/login', async (req, res) => {
     if (!user || !bcrypt.compareSync(password, user.password_hash)) {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
+    if (user.disabled) {
+      return res.status(403).json({
+        error: 'Your account has been disabled' + (user.disabled_reason ? `: ${user.disabled_reason}` : '.')
+      });
+    }
     await query('UPDATE users SET last_login = NOW() WHERE id = $1', [user.id]);
     res.json({
       token: sign(user),
@@ -76,6 +81,7 @@ router.get('/me', requireAuth, async (req, res) => {
     const { rows } = await query('SELECT * FROM users WHERE id = $1', [req.user.id]);
     const user = rows[0];
     if (!user) return res.status(404).json({ error: 'Not found' });
+    if (user.disabled) return res.status(403).json({ error: 'Account disabled' });
     res.json({ user: {
       id: user.id, name: user.name, email: user.email, role: user.role, verified: !!user.verified,
       driver_status: user.driver_status, contact_phone: user.contact_phone,
@@ -94,13 +100,16 @@ router.post('/apply-driver', requireAuth, async (req, res) => {
     const { rows } = await query('SELECT * FROM users WHERE id = $1', [req.user.id]);
     const user = rows[0];
     if (!user) return res.status(404).json({ error: 'Not found' });
+    if (user.disabled) return res.status(403).json({ error: 'Account disabled' });
     if (user.driver_status === 'Approved' || user.driver_status === 'Pending Review') {
       return res.status(400).json({ error: 'Cannot apply while status is ' + user.driver_status });
     }
     await query(
       `UPDATE users SET driver_status='Pending Review', vehicle_type=$1, vehicle_colour=$2, license_plate=$3,
         parcel_capable=$4, parcel_limit_note=$5, route_note=$6, contact_phone=$7 WHERE id=$8`,
-      [vehicle_type, vehicle_colour || '', license_plate, !!parcel_capable, parcel_limit_note || null, route_note || null, contact_phone || user.contact_phone || '000-000-0000', user.id]
+      [vehicle_type, vehicle_colour || '', license_plate, !!parcel_capable,
+        parcel_limit_note || null, route_note || null,
+        contact_phone || user.contact_phone || '000-000-0000', user.id]
     );
     res.json({ ok: true, status: 'Pending Review' });
   } catch (e) { res.status(500).json({ error: 'Server error' }); }
