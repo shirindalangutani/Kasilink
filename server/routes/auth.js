@@ -14,12 +14,10 @@ router.post('/login', (req, res) => {
   }
   res.json({
     token: sign(user),
-    user: { 
-      id: user.id, 
-      name: user.name, 
-      role: user.role, 
-      verified: !!user.verified,
-      driver_status: user.driver_status
+    user: {
+      id: user.id, name: user.name, role: user.role,
+      verified: !!user.verified, driver_status: user.driver_status,
+      contact_phone: user.contact_phone
     }
   });
 });
@@ -27,17 +25,18 @@ router.post('/login', (req, res) => {
 router.get('/me', requireAuth, (req, res) => {
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
   if (!user) return res.status(404).json({ error: 'Not found' });
-  res.json({ user: { 
+  res.json({ user: {
     id: user.id, name: user.name, email: user.email, role: user.role, verified: !!user.verified,
-    driver_status: user.driver_status, vehicle_type: user.vehicle_type, vehicle_colour: user.vehicle_colour,
-    license_plate: user.license_plate, parcel_capable: !!user.parcel_capable, parcel_limit_note: user.parcel_limit_note,
-    route_note: user.route_note, application_history: user.application_history ? JSON.parse(user.application_history) : []
+    driver_status: user.driver_status, contact_phone: user.contact_phone,
+    vehicle_type: user.vehicle_type, vehicle_colour: user.vehicle_colour,
+    license_plate: user.license_plate, parcel_capable: !!user.parcel_capable,
+    parcel_limit_note: user.parcel_limit_note, route_note: user.route_note,
+    application_history: user.application_history ? JSON.parse(user.application_history) : []
   }});
 });
 
-// Apply to become a driver
 router.post('/apply-driver', requireAuth, (req, res) => {
-  const { vehicle_type, vehicle_colour, license_plate, parcel_capable, parcel_limit_note, route_note } = req.body || {};
+  const { vehicle_type, vehicle_colour, license_plate, parcel_capable, parcel_limit_note, route_note, contact_phone } = req.body || {};
   if (!vehicle_type || !license_plate) return res.status(400).json({ error: 'Vehicle details required' });
 
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
@@ -45,13 +44,13 @@ router.post('/apply-driver', requireAuth, (req, res) => {
     return res.status(400).json({ error: 'Cannot apply while status is ' + user.driver_status });
   }
 
-  // Update user with application details and set status
   db.prepare(`
-    UPDATE users 
-    SET driver_status = 'Pending Review', vehicle_type = ?, vehicle_colour = ?, license_plate = ?, 
-        parcel_capable = ?, parcel_limit_note = ?, route_note = ? 
+    UPDATE users
+    SET driver_status = 'Pending Review', vehicle_type = ?, vehicle_colour = ?, license_plate = ?,
+        parcel_capable = ?, parcel_limit_note = ?, route_note = ?, contact_phone = ?
     WHERE id = ?
-  `).run(vehicle_type, vehicle_colour || '', license_plate, parcel_capable ? 1 : 0, parcel_limit_note || null, route_note || null, user.id);
+  `).run(vehicle_type, vehicle_colour || '', license_plate, parcel_capable ? 1 : 0,
+    parcel_limit_note || null, route_note || null, contact_phone || '000-000-0000', user.id);
 
   res.json({ ok: true, status: 'Pending Review' });
 });
