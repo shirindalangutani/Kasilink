@@ -1,7 +1,7 @@
 const jwt = require('jsonwebtoken');
 require('dotenv').config();
 
-const SECRET = process.env.JWT_SECRET || 'dev-only-secret-do-not-use-in-prod';
+const SECRET = process.env.JWT_SECRET || 'dev-only-secret';
 
 function sign(user) {
   return jwt.sign({ id: user.id, role: user.role, name: user.name }, SECRET, { expiresIn: '7d' });

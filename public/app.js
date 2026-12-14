@@ -1,4 +1,4 @@
-/* KasiLink SPA — full upgrade */
+/* KasiLink SPA — Postgres + Sign Up + Live Bookings */
 const API = {
   token: localStorage.getItem('kasilink_token') || null,
   user: JSON.parse(localStorage.getItem('kasilink_user') || 'null'),
@@ -74,22 +74,78 @@ function render() {
   if (API.user.role === 'admin') return view.appendChild(viewAdmin());
 }
 
-// ---------- LOGIN ----------
+// ---------- LOGIN / SIGN UP ----------
 function viewLogin() {
+  let mode = 'login';
   const c = el(`
     <div class="card login-card">
       <h1 style="text-align:center; font-size:2.2rem; margin-bottom:8px;">Welcome to KasiLink</h1>
-      <p class="muted" style="text-align:center; margin-bottom:32px; font-size:1.05rem;">Community ride-share & errand board</p>
-      <div>
+      <p class="muted" style="text-align:center; margin-bottom:24px; font-size:1.05rem;">Community ride-share & errand board</p>
+      <div style="display:flex; gap:8px; margin-bottom:20px; background:#f1f5f9; padding:4px; border-radius:12px;">
+        <button id="tab-login" class="btn small" style="flex:1; margin:0;">Log In</button>
+        <button id="tab-register" class="btn small secondary" style="flex:1; margin:0;">Sign Up</button>
+      </div>
+      <div id="auth-fields"></div>
+      <h3 style="margin-top:36px; font-size:1.1rem; border-bottom:2px solid var(--border); padding-bottom:12px;">Demo Accounts</h3>
+      <p class="muted" style="font-size:0.85rem; margin-top:-8px;">Use these fictional test logins to explore each role.</p>
+      <div class="demo-creds" id="creds"></div>
+    </div>`);
+  const tabLogin = c.querySelector('#tab-login');
+  const tabRegister = c.querySelector('#tab-register');
+  const fields = c.querySelector('#auth-fields');
+
+  function renderAuthFields() {
+    if (mode === 'login') {
+      tabLogin.className = 'btn small';
+      tabRegister.className = 'btn small secondary';
+      fields.innerHTML = `
         <label>Email</label>
         <input id="login-email" type="email" autocomplete="username" placeholder="you@example.com">
         <label>Password</label>
         <input id="login-pass" type="password" autocomplete="current-password" placeholder="••••••••">
-        <button class="btn" style="width:100%; margin-top:8px; padding:14px;" id="login-btn">Log In</button>
-      </div>
-      <h3 style="margin-top:36px; font-size:1.1rem; border-bottom:2px solid var(--border); padding-bottom:12px;">Demo Accounts</h3>
-      <div class="demo-creds" id="creds"></div>
-    </div>`);
+        <button class="btn" style="width:100%; margin-top:8px; padding:14px;" id="login-btn">Log In</button>`;
+      fields.querySelector('#login-btn').onclick = async () => {
+        const email = fields.querySelector('#login-email').value.trim();
+        const password = fields.querySelector('#login-pass').value;
+        try {
+          const data = await API.req('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) });
+          API.setSession(data.token, data.user);
+          toast(`Welcome back, ${data.user.name}`, 'success');
+          render();
+        } catch (e) { toast(e.message, 'error'); }
+      };
+    } else {
+      tabLogin.className = 'btn small secondary';
+      tabRegister.className = 'btn small';
+      fields.innerHTML = `
+        <label>Full Name (fictional test name)</label>
+        <input id="reg-name" placeholder="e.g. Thandi Mahlangu" autocomplete="name">
+        <label>Email</label>
+        <input id="reg-email" type="email" placeholder="you@example.com" autocomplete="email">
+        <label>Contact Phone (dummy number)</label>
+        <input id="reg-phone" placeholder="e.g. 000-000-0000" autocomplete="tel">
+        <label>Password (min 8 chars, 1 letter + 1 number)</label>
+        <input id="reg-pass" type="password" placeholder="••••••••" autocomplete="new-password">
+        <button class="btn" style="width:100%; margin-top:8px; padding:14px;" id="reg-btn">Create Account</button>`;
+      fields.querySelector('#reg-btn').onclick = async () => {
+        const body = {
+          name: fields.querySelector('#reg-name').value.trim(),
+          email: fields.querySelector('#reg-email').value.trim(),
+          phone: fields.querySelector('#reg-phone').value.trim(),
+          password: fields.querySelector('#reg-pass').value
+        };
+        if (!body.name || !body.email || !body.password) return toast('Name, email, and password are required', 'error');
+        try {
+          const data = await API.req('/api/auth/register', { method: 'POST', body: JSON.stringify(body) });
+          API.setSession(data.token, data.user);
+          toast(`Account created! Welcome, ${data.user.name}`, 'success');
+          render();
+        } catch (e) { toast(e.message, 'error'); }
+      };
+    }
+  }
+  tabLogin.onclick = () => { mode = 'login'; renderAuthFields(); };
+  tabRegister.onclick = () => { mode = 'register'; renderAuthFields(); };
   const creds = c.querySelector('#creds');
   Object.entries(DEMO).forEach(([role, { email, password }]) => {
     const row = el(`
@@ -102,21 +158,13 @@ function viewLogin() {
         <button class="btn small secondary">Fill</button>
       </div>`);
     row.querySelector('button').onclick = () => {
-      c.querySelector('#login-email').value = email;
-      c.querySelector('#login-pass').value = password;
+      mode = 'login'; renderAuthFields();
+      fields.querySelector('#login-email').value = email;
+      fields.querySelector('#login-pass').value = password;
     };
     creds.appendChild(row);
   });
-  c.querySelector('#login-btn').onclick = async () => {
-    const email = c.querySelector('#login-email').value.trim();
-    const password = c.querySelector('#login-pass').value;
-    try {
-      const data = await API.req('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) });
-      API.setSession(data.token, data.user);
-      toast(`Welcome back, ${data.user.name}`, 'success');
-      render();
-    } catch (e) { toast(e.message, 'error'); }
-  };
+  renderAuthFields();
   return c;
 }
 
@@ -210,8 +258,8 @@ function viewPassenger() {
           <button class="btn small accent" data-act="parcel" ${!t.accepts_parcels || !canBook ? 'disabled' : ''}>Send parcel</button>
         </div>
       </div>`);
-    card.querySelector('[data-act=seat]').onclick = () => openSeatModal(t, loadTrips);
-    card.querySelector('[data-act=parcel]').onclick = () => openParcelModal(t, loadTrips);
+    card.querySelector('[data-act=seat]').onclick = () => openSeatModal(t, () => { loadTrips(); loadMine(); });
+    card.querySelector('[data-act=parcel]').onclick = () => openParcelModal(t, () => { loadTrips(); loadMine(); });
     return card;
   }
 
@@ -638,7 +686,6 @@ function viewAdmin() {
       const box = wrap.querySelector('#users');
       pendingBox.innerHTML = '';
       box.innerHTML = '';
-
       const pending = users.filter(u => u.driver_status === 'Pending Review');
       if (!pending.length) {
         pendingBox.innerHTML = '<div class="card muted" style="grid-column: 1 / -1;">No pending driver applications.</div>';
@@ -669,7 +716,6 @@ function viewAdmin() {
           pendingBox.appendChild(card);
         });
       }
-
       users.forEach(u => {
         const card = el(`
           <div class="card spaced" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:16px;">
