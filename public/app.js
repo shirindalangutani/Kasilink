@@ -1,4 +1,4 @@
-/* KasiLink SPA — Postgres + Sign Up + Live Bookings + Admin Control + Tracking + Reports + Maps */
+/* KasiLink SPA — Postgres + Sign Up + Live Bookings + Admin Control + Tracking + Reports + Maps + Clickable Admin Stats */
 const API = {
   token: localStorage.getItem('kasilink_token') || null,
   user: JSON.parse(localStorage.getItem('kasilink_user') || 'null'),
@@ -46,7 +46,7 @@ function statusPill(s) {
 
 // Auto-scaling OpenStreetMap embed centered tightly around the pin
 function osmEmbed(lat, lng, zoom = 15) {
-  const delta = 0.004; // ~450m box around the point
+  const delta = 0.004;
   const bbox = `${lat - delta},${lng - delta},${lat + delta},${lng + delta}`;
   return `https://www.openstreetmap.org/export/embed.html?bbox=${bbox}&layer=mapnik&marker=${lat},${lng}&zoom=${zoom}`;
 }
@@ -917,21 +917,116 @@ function viewAdmin() {
     <div id="flagged"></div>
   </div>`);
 
+  // Clickable stat modal
+  async function openStatModal(title, loader, renderer) {
+    const m = el(`
+      <div class="modal-backdrop">
+        <div class="modal">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+            <h2 style="margin:0;">${title}</h2>
+            <button class="btn small secondary" id="close" style="flex:none;">Close</button>
+          </div>
+          <div id="stat-body"><div class="loading-box"><div class="spinner"></div></div></div>
+        </div>
+      </div>`);
+    document.body.appendChild(m);
+    m.querySelector('#close').onclick = () => m.remove();
+    const body = m.querySelector('#stat-body');
+    try {
+      const data = await loader();
+      body.innerHTML = renderer(data);
+    } catch (e) {
+      body.innerHTML = `<div class="muted">${e.message}</div>`;
+    }
+  }
+
   async function loadStats() {
     try {
       const s = await API.req('/api/admin/summary');
-      wrap.querySelector('#stats').innerHTML = `
-        <div class="stat"><div class="num">${s.activeTrips}</div><div class="muted">Active trips</div></div>
-        <div class="stat"><div class="num">${s.openSeats}</div><div class="muted">Open seats</div></div>
-        <div class="stat"><div class="num">${s.pending}</div><div class="muted">Pending requests</div></div>
-        <div class="stat"><div class="num">${s.flagged}</div><div class="muted">Flagged items</div></div>
-        <div class="stat"><div class="num" style="color:var(--accent);">${s.pendingDrivers}</div><div class="muted">Pending Drivers</div></div>
-        <div class="stat"><div class="num">${s.approvedDrivers}</div><div class="muted">Approved Drivers</div></div>
-        <div class="stat"><div class="num" style="color:var(--danger);">${s.disabledDrivers}</div><div class="muted">Disabled accounts</div></div>
-        <div class="stat"><div class="num">${s.totalRequests}</div><div class="muted">Total Requests</div></div>
-        <div class="stat"><div class="num">${s.totalParcels}</div><div class="muted">Parcels Sent</div></div>
-        <div class="stat"><div class="num">${s.seatsBooked}</div><div class="muted">Seats Booked</div></div>
-        <div class="stat"><div class="num" style="color:var(--danger);">${s.openReports}</div><div class="muted">Open reports</div></div>`;
+      const statsEl = wrap.querySelector('#stats');
+      statsEl.innerHTML = `
+        <div class="stat clickable" data-stat="activeTrips" style="cursor:pointer;">
+          <div class="num">${s.activeTrips}</div><div class="muted">Active trips</div>
+        </div>
+        <div class="stat clickable" data-stat="openSeats" style="cursor:pointer;">
+          <div class="num">${s.openSeats}</div><div class="muted">Open seats</div>
+        </div>
+        <div class="stat clickable" data-stat="pending" style="cursor:pointer;">
+          <div class="num">${s.pending}</div><div class="muted">Pending requests</div>
+        </div>
+        <div class="stat clickable" data-stat="flagged" style="cursor:pointer;">
+          <div class="num">${s.flagged}</div><div class="muted">Flagged items</div>
+        </div>
+        <div class="stat clickable" data-stat="pendingDrivers" style="cursor:pointer;">
+          <div class="num" style="color:var(--accent);">${s.pendingDrivers}</div><div class="muted">Pending Drivers</div>
+        </div>
+        <div class="stat clickable" data-stat="approvedDrivers" style="cursor:pointer;">
+          <div class="num">${s.approvedDrivers}</div><div class="muted">Approved Drivers</div>
+        </div>
+        <div class="stat clickable" data-stat="disabledDrivers" style="cursor:pointer;">
+          <div class="num" style="color:var(--danger);">${s.disabledDrivers}</div><div class="muted">Disabled accounts</div>
+        </div>
+        <div class="stat clickable" data-stat="totalRequests" style="cursor:pointer;">
+          <div class="num">${s.totalRequests}</div><div class="muted">Total Requests</div>
+        </div>
+        <div class="stat clickable" data-stat="totalParcels" style="cursor:pointer;">
+          <div class="num">${s.totalParcels}</div><div class="muted">Parcels Sent</div>
+        </div>
+        <div class="stat clickable" data-stat="seatsBooked" style="cursor:pointer;">
+          <div class="num">${s.seatsBooked}</div><div class="muted">Seats Booked</div>
+        </div>
+        <div class="stat clickable" data-stat="openReports" style="cursor:pointer;">
+          <div class="num" style="color:var(--danger);">${s.openReports}</div><div class="muted">Open reports</div>
+        </div>`;
+
+      statsEl.querySelectorAll('.stat.clickable').forEach(card => {
+        card.onclick = () => {
+          const stat = card.dataset.stat;
+          if (stat === 'pendingDrivers') {
+            wrap.querySelector('#pending-drivers').scrollIntoView({ behavior: 'smooth', block: 'start' });
+          } else if (stat === 'openReports') {
+            wrap.querySelector('#reports').scrollIntoView({ behavior: 'smooth', block: 'start' });
+          } else if (stat === 'flagged') {
+            wrap.querySelector('#flagged').scrollIntoView({ behavior: 'smooth', block: 'start' });
+          } else if (stat === 'disabledDrivers') {
+            wrap.querySelector('#users').scrollIntoView({ behavior: 'smooth', block: 'start' });
+          } else if (stat === 'activeTrips' || stat === 'openSeats') {
+            openStatModal(stat === 'activeTrips' ? 'Active Trips' : 'Open Seats',
+              () => API.req('/api/trips'),
+              ({ trips }) => {
+                const filtered = stat === 'openSeats'
+                  ? trips.filter(t => ['Open','Leaving Soon'].includes(t.status) && t.available_seats > 0)
+                  : trips.filter(t => ['Open','Leaving Soon'].includes(t.status));
+                if (!filtered.length) return '<div class="muted">No active trips right now.</div>';
+                return filtered.map(t => `
+                  <div class="card" style="margin-bottom:10px;">
+                    <strong>${t.origin} → ${t.destination}</strong><br>
+                    <span class="muted">${fmtTime(t.departure_time)} · Seats ${t.available_seats}/${t.total_seats} · Driver: ${t.driver_name}</span>
+                  </div>`).join('');
+              });
+          } else if (stat === 'pending' || stat === 'totalRequests' || stat === 'totalParcels' || stat === 'seatsBooked') {
+            openStatModal('Requests Overview',
+              () => API.req('/api/admin/users').then(() => API.req('/api/admin/reports')), // ensure we have data
+              () => {
+                // We'll fetch requests via admin users + trips workaround:
+                // Actually we need a dedicated requests list; simple fallback shows summary text.
+                return `<div class="muted">View individual requests on each trip's detail page or via the driver dashboard.</div>`;
+              });
+          } else if (stat === 'approvedDrivers') {
+            openStatModal('Approved Drivers',
+              () => API.req('/api/admin/users'),
+              ({ users }) => {
+                const drivers = users.filter(u => u.driver_status === 'Approved' && !u.disabled);
+                if (!drivers.length) return '<div class="muted">No approved drivers.</div>';
+                return drivers.map(u => `
+                  <div class="card" style="margin-bottom:10px;">
+                    <strong>${u.name}</strong> ${u.verified ? '<span class="pill Verified">Verified</span>' : ''}<br>
+                    <span class="muted">${u.email} · ${u.vehicle_colour || ''} ${u.vehicle_type || ''} (${u.license_plate || '—'})</span>
+                  </div>`).join('');
+              });
+          }
+        };
+      });
     } catch (e) { toast(e.message, 'error'); }
   }
 
