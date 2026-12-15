@@ -44,12 +44,11 @@ function statusPill(s) {
   return `<span class="pill ${s.replace(/\s/g, '')}">${s}</span>`;
 }
 
-// OpenStreetMap embed URL (free, no API key)
-function osmEmbed(lat, lng, zoom = 14, markerLat, markerLng) {
-  const bboxDelta = 0.02;
-  const bbox = `${lat - bboxDelta},${lng - bboxDelta},${lat + bboxDelta},${lng + bboxDelta}`;
-  const marker = markerLat != null ? `&marker=${markerLat},${markerLng}` : '';
-  return `https://www.openstreetmap.org/export/embed.html?bbox=${bbox}&layer=mapnik${marker}`;
+// Auto-scaling OpenStreetMap embed centered tightly around the pin
+function osmEmbed(lat, lng, zoom = 15) {
+  const delta = 0.004; // ~450m box around the point
+  const bbox = `${lat - delta},${lng - delta},${lat + delta},${lng + delta}`;
+  return `https://www.openstreetmap.org/export/embed.html?bbox=${bbox}&layer=mapnik&marker=${lat},${lng}&zoom=${zoom}`;
 }
 
 const DEMO = {
@@ -185,7 +184,7 @@ function viewLogin() {
   return c;
 }
 
-// ---------- REPORT MODAL (shared by passenger + driver) ----------
+// ---------- REPORT MODAL ----------
 function openReportModal({ target_type, target_id, trip_id, title }) {
   const m = el(`
     <div class="modal-backdrop">
@@ -363,12 +362,15 @@ function viewPassenger() {
             ${approved ? `<div class="contact-box">📞 Driver contact (test): <strong>${r.driver_phone || '000-000-0003'}</strong></div>` : ''}
             <div class="row mt">
               ${approved ? `<button class="btn small secondary" data-chat>💬 Chat with driver</button>` : ''}
+              ${approved ? `<button class="btn small secondary" data-loc>📍 View driver's live location</button>` : ''}
               ${['Pending','Approved'].includes(r.status) ? `<button class="btn small danger" data-cancel style="flex:none; width:auto;">Cancel Request</button>` : ''}
               <button class="btn small secondary" data-report>🚩 Report</button>
             </div>
           </div>`);
         const chatBtn = card.querySelector('[data-chat]');
         if (chatBtn) chatBtn.onclick = () => openChatModal(r.trip_id, `${r.origin} → ${r.destination}`, r.driver_name);
+        const locBtn = card.querySelector('[data-loc]');
+        if (locBtn) locBtn.onclick = () => openDriverLocationModal(r.trip_id, `${r.origin} → ${r.destination}`, r.driver_name);
         const reportBtn = card.querySelector('[data-report]');
         if (reportBtn) reportBtn.onclick = () => openReportModal({
           target_type: 'driver', target_id: r.driver_id, trip_id: r.trip_id,
@@ -570,6 +572,56 @@ function openChatModal(tripId, routeTitle, otherName) {
   msgsBox.scrollTop = msgsBox.scrollHeight;
 }
 
+// ---------- LIVE DRIVER LOCATION MODAL (for passengers) ----------
+function openDriverLocationModal(tripId, routeTitle, driverName) {
+  const m = el(`
+    <div class="modal-backdrop">
+      <div class="modal">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+          <h2 style="margin:0;">📍 Driver's live location</h2>
+          <button class="btn small secondary" id="close" style="flex:none;">Close</button>
+        </div>
+        <p class="muted" style="margin-top:-6px; margin-bottom:14px;">${routeTitle} · ${driverName}</p>
+        <div id="loc-body"><div class="loading-box"><div class="spinner"></div></div></div>
+      </div>
+    </div>`);
+  document.body.appendChild(m);
+
+  const interval = setInterval(load, 10000);
+  m.querySelector('#close').onclick = () => { clearInterval(interval); m.remove(); };
+
+  async function load() {
+    const body = m.querySelector('#loc-body');
+    try {
+      const data = await API.req(`/api/requests/trip/${tripId}/location`);
+      if (data.lat == null || data.lng == null) {
+        body.innerHTML = `
+          <div class="muted" style="text-align:center; padding:20px;">
+            The driver hasn't shared a live location yet.<br>
+            Ask them to tap <strong>Share my location</strong> from their Driver dashboard.
+          </div>`;
+        return;
+      }
+      body.innerHTML = `
+        <div class="map-embed" style="height:260px;">
+          <iframe width="100%" height="100%" frameborder="0" style="border:0"
+            src="${osmEmbed(data.lat, data.lng, 15)}"></iframe>
+        </div>
+        <div class="muted" style="margin-top:10px;">
+          🚗 <strong>${data.vehicle || data.driver_name}</strong><br>
+          📍 Last updated: ${fmtTime(data.last_location_at)}
+        </div>
+        <a class="map-link" target="_blank" rel="noopener"
+           href="https://maps.google.com/?q=${data.lat},${data.lng}">
+          🗺️ Open pinpoint in Google Maps
+        </a>`;
+    } catch (e) {
+      body.innerHTML = `<div class="muted">${e.message}</div>`;
+    }
+  }
+  load();
+}
+
 // ---------- DRIVER ----------
 function viewDriver() {
   const wrap = el(`<div>
@@ -585,7 +637,6 @@ function viewDriver() {
 
   wrap.querySelector('#new-trip').onclick = () => openTripModal(null, loadMine);
 
-  // Show approval notice + inbox
   async function loadInbox() {
     try {
       const data = await API.req('/api/driver/inbox');
@@ -625,7 +676,6 @@ function viewDriver() {
     } catch (e) { /* ignore */ }
   }
 
-  // Live location sharing controls
   function setupLocationSharing() {
     const banner = wrap.querySelector('#location-banner');
     banner.innerHTML = `
@@ -633,22 +683,53 @@ function viewDriver() {
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
           <div>
             <strong>📍 Share live location</strong>
-            <p class="muted" style="margin:4px 0 0 0; font-size:0.88rem;">Optional. Helps admin and approved passengers track you while on a trip.</p>
+            <p class="muted" style="margin:4px 0 0 0; font-size:0.88rem;">
+              Helps the admin and approved passengers see where you are while on a trip.
+            </p>
           </div>
-          <button class="btn small" id="share-loc">Share my location</button>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button class="btn small" id="share-loc-once">Share once</button>
+            <button class="btn small secondary" id="share-loc-live">Start live sharing</button>
+          </div>
         </div>
       </div>`;
-    banner.querySelector('#share-loc').onclick = () => {
-      if (!navigator.geolocation) return toast('Geolocation not supported on this device', 'error');
+
+    let watchId = null;
+    let timer = null;
+
+    const sendPosition = (pos) => API.req('/api/driver/location', {
+      method: 'POST',
+      body: JSON.stringify({ lat: pos.coords.latitude, lng: pos.coords.longitude })
+    });
+
+    banner.querySelector('#share-loc-once').onclick = () => {
+      if (!navigator.geolocation) return toast('Geolocation not supported', 'error');
       navigator.geolocation.getCurrentPosition(async (pos) => {
         try {
-          await API.req('/api/driver/location', {
-            method: 'POST',
-            body: JSON.stringify({ lat: pos.coords.latitude, lng: pos.coords.longitude })
-          });
-          toast('Location shared with admin & approved passengers', 'success');
+          await sendPosition(pos);
+          toast('Location shared', 'success');
         } catch (e) { toast(e.message, 'error'); }
       }, () => toast('Location permission denied', 'error'));
+    };
+
+    banner.querySelector('#share-loc-live').onclick = () => {
+      if (!navigator.geolocation) return toast('Geolocation not supported', 'error');
+      if (watchId != null) { navigator.geolocation.clearWatch(watchId); watchId = null; }
+      if (timer) { clearInterval(timer); timer = null; }
+
+      watchId = navigator.geolocation.watchPosition(async (pos) => {
+        try { await sendPosition(pos); } catch { /* ignore */ }
+      }, () => toast('Location permission denied', 'error'), {
+        enableHighAccuracy: true, maximumAge: 5000, timeout: 15000
+      });
+
+      timer = setInterval(() => {
+        navigator.geolocation.getCurrentPosition(async (pos) => {
+          try { await sendPosition(pos); } catch { /* ignore */ }
+        });
+      }, 30000);
+
+      toast('Live sharing started — keep this page open', 'success');
     };
   }
 
@@ -747,7 +828,6 @@ function viewDriver() {
   loadInbox();
   loadMine();
 
-  // If not approved, show a blocking message instead of trips UI
   if (API.user.driver_status !== 'Approved') {
     return el(`
       <div>
@@ -901,25 +981,44 @@ function viewAdmin() {
 
   async function loadTracking() {
     const box = wrap.querySelector('#tracking');
+    box.innerHTML = '<div class="card loading-box"><div class="spinner"></div></div>';
     try {
       const { drivers } = await API.req('/api/admin/tracking');
-      box.innerHTML = '';
-      if (!drivers.length) { box.appendChild(el('<div class="card muted" style="text-align:center; padding:30px;">No active drivers.</div>')); return; }
+      box.innerHTML = `
+        <div style="display:flex; justify-content:flex-end; margin-bottom:10px;">
+          <button class="btn small secondary" id="refresh-tracking">🔄 Refresh tracking</button>
+        </div>`;
+      box.querySelector('#refresh-tracking').onclick = loadTracking;
+
+      if (!drivers.length) {
+        box.appendChild(el('<div class="card muted" style="text-align:center; padding:30px;">No active drivers.</div>'));
+        return;
+      }
+
       drivers.forEach(d => {
-        const hasLoc = d.last_lat != null;
+        const hasLoc = d.last_lat != null && d.last_lng != null;
+        const lastSeen = hasLoc ? fmtTime(d.last_location_at) : 'Never';
         const mapHtml = hasLoc
-          ? `<div class="map-embed" style="height:140px; margin-top:8px;">
+          ? `<div class="map-embed" style="height:220px; margin-top:10px;">
                <iframe width="100%" height="100%" frameborder="0" style="border:0"
-                 src="${osmEmbed(d.last_lat, d.last_lng, 13, d.last_lat, d.last_lng)}"></iframe>
-             </div>`
+                 src="${osmEmbed(d.last_lat, d.last_lng, 15)}"></iframe>
+             </div>
+             <a class="map-link" target="_blank" rel="noopener"
+                href="https://maps.google.com/?q=${d.last_lat},${d.last_lng}">
+                🗺️ Open in Google Maps
+             </a>`
           : '';
         const card = el(`
           <div class="card tracking-row">
-            <div>
-              <div style="font-weight:700;">${d.name} ${d.trip_id ? `<span class="pill LeavingSoon">On trip</span>` : ''}</div>
+            <div style="flex:1;">
+              <div style="font-weight:700; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                ${d.name}
+                ${hasLoc ? '<span class="pill Verified">📍 Tracking active</span>' : '<span class="pill Unverified">No location yet</span>'}
+                ${d.trip_id ? `<span class="pill LeavingSoon">On trip: ${d.trip_status}</span>` : ''}
+              </div>
               <div class="tracking-meta">📞 ${d.contact_phone || '—'}</div>
-              ${d.trip_id ? `<div class="tracking-meta">🚐 ${d.origin} → ${d.destination} · ${d.trip_status}</div>` : ''}
-              ${hasLoc ? `<div class="tracking-meta">📍 Last seen: ${fmtTime(d.last_location_at)}</div>` : `<div class="tracking-meta">📍 No live location shared yet</div>`}
+              ${d.trip_id ? `<div class="tracking-meta">🚐 ${d.origin} → ${d.destination}${d.distance_km ? ` · ${d.distance_km} km` : ''}</div>` : ''}
+              <div class="tracking-meta">📍 Last seen: ${lastSeen}</div>
               ${mapHtml}
             </div>
             <div style="display:flex; flex-direction:column; gap:8px;">
